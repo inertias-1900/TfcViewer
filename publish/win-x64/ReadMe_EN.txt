@@ -1,13 +1,20 @@
-TFC Biome Viewer (TfcViewerGui)
+TFC Biome Viewer (TfcViewerGui) v1.2.5
 ================================
 
-An offline biome viewer for TerraFirmaCraft (TFC). No Java, no game client needed —
-enter a world seed to view biome / temperature / rainfall maps, with click-to-inspect
-and multi-select highlighting.
+An offline biome & climate viewer for TerraFirmaCraft (TFC). No Java, no game client
+needed — enter a world seed to view biome / temperature / rainfall / climate maps,
+with click-to-inspect and multi-select highlighting.
+
+Two world-generation pipelines are supported (switch via the "Worldgen" dropdown):
+  - TFC (MC 1.21 / NeoForge 21.1, TFC 4.x; seasonal climate ported from 1.20.x)
+  - TerraFirmaGreg TFG (0.13.19, MC 1.20.1, TFC fork 3.2.28)
 
 This tool was fully vibecoded by 什亭之匣 (Shitingzhixia — "The Ark of Shittim").
-The engine is a 0-dependency port of TFC 1.21 world generation, verified
-pixel-perfect identical to the Java logic (512x512 full-image diff = 0).
+The engine is a 0-dependency .NET port, verified identical to the game on both
+pipelines:
+  - TFC 1.21: 512x512 full-image diff = 0 (seeds testseed2, 12345)
+  - TFG: region 8136/8136 points x 19 fields, chunk 15174/15174,
+    quart 242784/242784 — all 100% (against a live server's saved chunks)
 
 ----------------
 Requirements
@@ -26,6 +33,7 @@ The window is fixed-size. The app icon is the vanilla MC wheat icon (from Minecr
 
 Top toolbar:
     Seed          Enter a new seed and click "Load" (default testseed2 = -1162099057)
+    Worldgen      TFC / TerraFirmaGreg TFG (since v1.2.5; reload the seed after switching)
     Center X / Z  View center in block coordinates; use "Go" or press Enter
     Blocks/px     Blocks per pixel (default 16 = 1 chunk per pixel = 512x512 chunk view;
                   lower it for finer detail; mouse wheel also zooms)
@@ -53,8 +61,13 @@ Main canvas (512x512 px, default 512x512 chunk view):
         Chunk / Block / Biome / Base temp / Year range (low ~ high) /
         Year mean (swing) / Rainfall / Worldgen zone / Köppen class /
         Winter behaviour / Confidence
-    Latitude ticks are drawn on both edges (TFC latitude axis: z=0 equator,
-    |z| = temperatureScale/2 → 90°).
+    Latitude ticks are drawn on both edges.
+      TFC: z=0 equator, z=+/-10000 -> 90 degrees (the game's getLatitude value).
+      TFG (fixed in v1.2.5): TFG has no geographic latitude; it is derived from the
+      worldgen base-temperature factor L(z) as latitude = 90*(1-L)/2, where L=+1 is
+      hottest -> 0 deg (equator) and L=-1 is coldest -> 90 deg (polar). The reading is
+      therefore strictly anti-monotonic with temperature; the same z can read
+      differently under TFC vs TFG, which is expected.
     Click inside the bubble to dismiss it; click outside to open a new one.
     Mouse wheel zooms around the cursor.
     A gray-white overlay with "Rendering..." shows while re-rendering.
