@@ -58,5 +58,10 @@ TFC 4.x 侧不动：那边有游戏自己的 `SolarCalculator.getLatitude`（弧
 ## 交付
 
 - 版本 1.2.4 → **1.2.5**（csproj / 窗口标题 / README）
-- `publish/TfcViewerGui-v1.2.5-win-x64/TfcViewerGui.exe`
-- `publish/TfcViewerGui_win-x64_v1.2.5.zip`
+- Release 附件：`TfcViewerGui_win-x64.zip`（单文件 exe + 中英文使用说明；需 .NET 8 Desktop Runtime）
+- 仓库内同步：`publish/win-x64/TfcViewerGui.exe`、`publish/TfcViewerGui_win-x64.zip`
+
+## 下载
+
+- **Windows x64**：[`TfcViewerGui_win-x64.zip`](https://github.com/inertias-1900/TfcViewer/releases/download/v1.2.5/TfcViewerGui_win-x64.zip)
+  解压后双击 `TfcViewerGui.exe`；需安装 [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0)（x64）
