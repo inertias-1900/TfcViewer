@@ -61,8 +61,8 @@ public static class ViewRenderer
             int stride = data.Stride;
             for (int y = 0; y < h; y++)
             {
-                // 行序：y=0 → 北方（较大 Z），与历史版本一致
-                int bz = (int)Math.Floor(minBZ + (totalRows - 1 - (rowOffset + y)) * bpp);
+                // 行序：y=0 → 北方（较小 Z），与游戏/BlueMap/CLI 出图一致（顶部=北）
+                int bz = (int)Math.Floor(minBZ + (rowOffset + y) * bpp);
                 byte* row = p0 + y * stride;
 
                 if (needTemp && rowZ != bz)
@@ -148,7 +148,8 @@ public static class ViewRenderer
                             break;
                         default:
                             classId = biomeId;
-                            string biomeName = TFCLayers.GetFromLayerId(biomeId);
+                            // 名字表必须跟 worldgen 走：TFG 的层 id 顺序与 TFC 不同（PLAINS=4/RIVER=31）
+                            string biomeName = BiomeNames.Get(rg.Worldgen, biomeId);
                             color = BiomeColor(biomeId, biomeName, colors, result.BiomePalette);
                             break;
                     }
@@ -179,21 +180,22 @@ public static class ViewRenderer
     public static RenderResult RenderParallel(Settings settings, long worldSeed, int w, int h,
         double centerBX, double centerBZ, double bpp,
         Dictionary<string, int[]> colors,
-        ClimateProfile profile, int layerY, FilterMode filter, int threads)
+        ClimateProfile profile, int layerY, FilterMode filter, int threads,
+        TfcViewer.World.Region.Worldgen worldgen = TfcViewer.World.Region.Worldgen.Tfc)
     {
         int bands = Math.Clamp(threads, 1, Math.Max(1, h));
         int bandH = (h + bands - 1) / bands;
         var parts = new RenderResult?[bands];
 
         if (bands == 1)
-            return Render(new RegionGenerator(settings, Seed.Of(worldSeed)), w, h, centerBX, centerBZ, bpp, colors, profile, layerY, filter);
+            return Render(new RegionGenerator(settings, Seed.Of(worldSeed), worldgen), w, h, centerBX, centerBZ, bpp, colors, profile, layerY, filter);
 
         Parallel.For(0, bands, new ParallelOptions { MaxDegreeOfParallelism = bands }, i =>
         {
             int offset = i * bandH;
             int rows = Math.Min(bandH, h - offset);
             if (rows <= 0) return;
-            var rg = new RegionGenerator(settings, Seed.Of(worldSeed));
+            var rg = new RegionGenerator(settings, Seed.Of(worldSeed), worldgen);
             parts[i] = Render(rg, w, rows, centerBX, centerBZ, bpp, colors, profile, layerY, filter, offset, h);
         });
 

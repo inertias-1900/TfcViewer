@@ -47,10 +47,13 @@ public sealed class MainForm : Form
     private readonly Label _statusTitle = new();
     private readonly Label _seedLbl = new(), _xLbl = new(), _zLbl = new(), _scaleLbl = new();
     private readonly Button _loadBtn = new(), _goBtn = new();
+    private readonly Label _worldgenLbl = new();
+    private readonly ComboBox _worldgenBox = new();
+    private Worldgen _worldgen = Worldgen.Tfc;
 
     public MainForm(long seed)
     {
-        Text = "TFC 群系查看器 v1.1.0";
+        Text = "TFC 群系查看器 v1.2.2";
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         ClientSize = new Size(1072, 576);
@@ -103,10 +106,33 @@ public sealed class MainForm : Form
         _statusTitle.Location = new Point(10, 8);
         _statusText.Location = new Point(10, 32);
         _statusText.AutoSize = false;
-        _statusText.Size = new Size(270, 110);
+        _statusText.Size = new Size(270, 100);
         _statusText.Font = new Font("Microsoft YaHei UI", 9f);
         statusPanel.Controls.Add(_statusText);
         statusPanel.Controls.Add(_statusTitle);
+
+        // 世界生成版本（放右侧状态栏，不挤占顶部工具条）
+        _worldgenLbl.AutoSize = true;
+        _worldgenLbl.Location = new Point(10, 136);
+        _worldgenLbl.Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold);
+        _worldgenBox.DropDownStyle = ComboBoxStyle.DropDownList;
+        _worldgenBox.Location = new Point(10, 156);
+        _worldgenBox.Size = new Size(260, 24);
+        _worldgenBox.Items.AddRange(new object[]
+        {
+            "TFC 1.20.1 (4.2.x)",
+            "群峦格雷 TFG (3.2.28 fork)",
+        });
+        _worldgenBox.SelectedIndex = 0;
+        _worldgenBox.SelectedIndexChanged += (_, _) =>
+        {
+            _worldgen = _worldgenBox.SelectedIndex == 1 ? Worldgen.Tfg : Worldgen.Tfc;
+            LoadEngine(_seed);
+            UpdateTitle();
+            RenderAsync();
+        };
+        statusPanel.Controls.Add(_worldgenLbl);
+        statusPanel.Controls.Add(_worldgenBox);
 
         // 筛选模式（决定配色 + 图例 + 高亮）
         var filterPanel = new Panel { Dock = DockStyle.Bottom, Height = 78, BackColor = Color.FromArgb(238, 240, 244), Padding = new Padding(10, 6, 10, 4) };
@@ -194,12 +220,13 @@ public sealed class MainForm : Form
     private void ApplyLanguage()
     {
         _langBtn.Text = _en ? "中文界面" : "English UI";
-        Text = _en ? "TFC Biome Viewer v1.1.0" : "TFC 群系查看器 v1.1.0";
+        UpdateTitle();
         _seedLbl.Text = _en ? "Seed:" : "种子:";
         _loadBtn.Text = _en ? "Load" : "加载";
         _xLbl.Text = _en ? "Center X:" : "中心 X:";
         _zLbl.Text = _en ? "Z:" : "Z:";
         _scaleLbl.Text = _en ? "Blocks/px:" : "块/像素:";
+        _worldgenLbl.Text = _en ? "Worldgen:" : "世界生成:";
         _goBtn.Text = _en ? "Go" : "跳转";
         _statusTitle.Text = _en ? "Status" : "状态";
         _legend.English = _en;
@@ -215,15 +242,27 @@ public sealed class MainForm : Form
         UpdateStatus();
     }
 
+    /// <summary>标题栏带当前种子与世界生成——截图/对照时不会认错世界</summary>
+    private void UpdateTitle()
+    {
+        string wg = _worldgen == Worldgen.Tfg
+            ? (_en ? "TFG 3.2.28" : "群峦格雷 TFG")
+            : (_en ? "TFC 4.2.x" : "TFC 1.20.1");
+        Text = _en
+            ? $"TFC Biome Viewer v1.2.5 — seed {_seed} ({wg})"
+            : $"TFC 群系查看器 v1.2.5 — 种子 {_seed}（{wg}）";
+    }
+
     private string DisplayName(string biomeId)
         => !_en && _zh.TryGetValue(biomeId, out var cn) ? $"{cn}({biomeId})" : biomeId;
 
     private void LoadEngine(long seed)
     {
         _seed = seed;
-        _rg = new RegionGenerator(Defaults.DefaultSettings(), Seed.Of(seed));
-        _profile = new ClimateProfile(new ClimateModel(seed, _rg.Settings.TemperatureScale), TfcSave.DefaultDaysInMonth);
+        _rg = new RegionGenerator(Defaults.DefaultSettings(), Seed.Of(seed), _worldgen);
+        _profile = new ClimateProfile(new ClimateModel(seed, _rg.Settings.TemperatureScale, _worldgen), TfcSave.DefaultDaysInMonth);
         _canvas.TemperatureScale = _rg.Settings.TemperatureScale;
+        _canvas.Mode = _worldgen;
     }
 
     private void TryLoadSeed()
@@ -234,6 +273,7 @@ public sealed class MainForm : Form
         _centerBX = 0;
         _centerBZ = 0;
         _canvas.SetView(0, 0);
+        UpdateTitle();
         RenderAsync();
     }
 
@@ -324,10 +364,10 @@ public sealed class MainForm : Form
 
         int w = _canvas.Width, h = _canvas.Height;
         double bx = _centerBX + (e.X - w / 2.0) * _bpp;
-        double bz = _centerBZ + (h / 2.0 - e.Y) * _bpp;
+        double bz = _centerBZ + (e.Y - h / 2.0) * _bpp;
         _bpp = newBpp;
         _centerBX = bx - (e.X - w / 2.0) * _bpp;
-        _centerBZ = bz - (h / 2.0 - e.Y) * _bpp;
+        _centerBZ = bz - (e.Y - h / 2.0) * _bpp;
 
         _scaleBox.Text = _bpp.ToString("0.##");
         _canvas.ViewBpp = _bpp;
@@ -366,11 +406,11 @@ public sealed class MainForm : Form
             try
             {
                 // 主视图：并行分带渲染（每带独立 RegionGenerator，构造仅 ~15 ms）
-                var result = ViewRenderer.RenderParallel(settings, seed, vw, vh, cx, cz, bpp, colors, profile, _layerY, filter, threads);
+                var result = ViewRenderer.RenderParallel(settings, seed, vw, vh, cx, cz, bpp, colors, profile, _layerY, filter, threads, _worldgen);
 
                 // 小地图（范围大、像素少，线程数减半即可）
                 var mm = ViewRenderer.RenderParallel(settings, seed, mmw, mmh, cx, cz, mmBpp, colors, profile, _layerY, filter,
-                    Math.Clamp(threads / 2, 1, 8));
+                    Math.Clamp(threads / 2, 1, 8), _worldgen);
 
                 BeginInvoke(() =>
                 {
@@ -426,7 +466,7 @@ public sealed class MainForm : Form
         {
             foreach (var kv in result.Counts.OrderByDescending(k => k.Value))
             {
-                string name = TfcViewer.World.Layer.TFCLayers.GetFromLayerId(kv.Key);
+                string name = TfcViewer.World.Layer.BiomeNames.Get(_worldgen, kv.Key);
                 var color = result.BiomePalette.TryGetValue(kv.Key, out var c) ? c : Color.Gray;
                 items.Add((kv.Key, DisplayName(name), color));
             }
@@ -449,16 +489,16 @@ public sealed class MainForm : Form
         if (_en)
         {
             _statusText.Text = string.Format(
-                "Center: ({0:F0}, {1:F0})\nView: {2:F0} blocks ({3:F1} km)\nBlocks/px: {4:F2}\nFilter: {5}\nRender: {6}\n\nRight-drag to pan · wheel to zoom",
+                "Center: ({0:F0}, {1:F0})\nView: {2:F0} blocks ({3:F1} km)\nBlocks/px: {4:F2}\nFilter: {5}\nRender: {6}\nSeed: {7}\n\nRight-drag to pan · wheel to zoom",
                 _centerBX, _centerBZ, span, span / 1000.0, _bpp,
-                Filters.ModeName(_filter, true), _renderState);
+                Filters.ModeName(_filter, true), _renderState, _seed);
         }
         else
         {
             _statusText.Text = string.Format(
-                "中心: ({0:F0}, {1:F0}) 块\n视图: {2:F0} 块（{3:F1} km）\n块/像素: {4:F2}\n筛选: {5}\n渲染: {6}\n\n右键按住拖动 · 滚轮缩放",
+                "中心: ({0:F0}, {1:F0}) 块\n视图: {2:F0} 块（{3:F1} km）\n块/像素: {4:F2}\n筛选: {5}\n渲染: {6}\n种子: {7}\n\n右键按住拖动 · 滚轮缩放",
                 _centerBX, _centerBZ, span, span / 1000.0, _bpp,
-                Filters.ModeName(_filter, false), _renderState);
+                Filters.ModeName(_filter, false), _renderState, _seed);
         }
     }
 }

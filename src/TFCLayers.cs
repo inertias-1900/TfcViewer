@@ -259,7 +259,21 @@ public static partial class TFCLayers
         "tfc:stone_circles",
     };
 
+    private static readonly Dictionary<string, int> IDS = BuildIds();
+    private static Dictionary<string, int> BuildIds()
+    {
+        var map = new Dictionary<string, int>(NAMES.Length);
+        for (int i = 0; i < NAMES.Length; i++) map[NAMES[i]] = i;
+        return map;
+    }
+
+    /// <summary>层总数（125）</summary>
+    public static int Count => NAMES.Length;
+
     public static string GetFromLayerId(int id) => NAMES[id];
+
+    /// <summary>按 biome 路径（如 tfc:plains）反查层 id；不存在返回 -1</summary>
+    public static int IdOf(string path) => IDS.TryGetValue(path, out var id) ? id : -1;
 
     /// <summary>createUniformLayer（与游戏完全一致的层链：uniform + N×(zoom+smooth)）</summary>
     public static Area.Factory CreateUniformLayer(Seed seed, int zoomLevels)

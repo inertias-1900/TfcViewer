@@ -16,6 +16,15 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- 排除备份目录（旧 RegionCore 会产生重复定义） -->
+    <Compile Remove="_backup/**" />
+    <None Remove="_backup/**" />
+
+    <!-- 排除临时目录（反编译产物、对比脚本、下载的存档） -->
+    <Compile Remove="tmp/**" />
+    <None Remove="tmp/**" />
+    <EmbeddedResource Remove="tmp/**" />
+
     <!-- 排除 GUI 子工程（含其 obj/bin 生成文件，避免跨工程编译污染） -->
     <Compile Remove="gui/**" />
     <EmbeddedResource Remove="gui/**" />

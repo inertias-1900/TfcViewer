@@ -20,9 +20,9 @@ public sealed class Init : RegionTask
         int minX = int.MaxValue, minZ = int.MaxValue;
         int maxX = int.MinValue, maxZ = int.MinValue;
 
-        for (int dx = 0; dx <= 2 * Units.REGION_RADIUS_IN_GRID; dx++)
+        for (int dx = 0; dx <= 2 * Units.RegionRadiusInGrid; dx++)
         {
-            for (int dz = 0; dz <= 2 * Units.REGION_RADIUS_IN_GRID; dz++)
+            for (int dz = 0; dz <= 2 * Units.RegionRadiusInGrid; dz++)
             {
                 int gridX = region.MinX + dx;
                 int gridZ = region.MinZ + dz;
@@ -44,7 +44,7 @@ public sealed class Init : RegionTask
         int modifiedSizeZ = 1 + maxZ - minZ;
         int offsetX = minX - region.MinX;
         int offsetZ = minZ - region.MinZ;
-        int prevSizeX = 1 + 2 * Units.REGION_RADIUS_IN_GRID;
+        int prevSizeX = 1 + 2 * Units.RegionRadiusInGrid;
 
         region.SetRegionArea(minX, minZ, maxX, maxZ);
 
@@ -476,8 +476,14 @@ public sealed class AnnotateBaseLandHeight : RegionTask
         var islandQueue = new List<int>();
         var random = context.Random;
 
-        foreach (var point in region.Points())
+        // Java: for (dx=0; dx<sizeX; dx++) for (dz=0; dz<sizeZ; dz++) { index = dx + sizeX*dz; ... }
+        // 入队顺序必须是 dx 外层（index 跨 sizeX 跳跃），否则 BFS 顺序与随机消费全变。
+        for (int idx0X = 0; idx0X < region.SizeX; idx0X++)
         {
+            for (int idx0Z = 0; idx0Z < region.SizeZ; idx0Z++)
+            {
+            var point = region.AtIndex(idx0X + region.SizeX * idx0Z);
+            if (point == null) continue;
             if (point.Land)
             {
                 point.BaseLandHeight = point.DistanceToOcean;
@@ -498,6 +504,7 @@ public sealed class AnnotateBaseLandHeight : RegionTask
                     point.DistanceToLand = 0;
                     queue.AddLast(point.Index);
                 }
+            }
             }
         }
 
@@ -927,13 +934,20 @@ public sealed class AnnotateBiomeAltitude : RegionTask
         var explored = new HashSet<int>();
         var queue = new LinkedList<int>();
 
-        foreach (var point in region.Points())
+        // Java: for (dx=0; dx<sizeX; dx++) for (dz=0; dz<sizeZ; dz++) { index = dx + sizeX*dz; ... }
+        // 入队顺序决定 BFS 顺序与 nextInt(13) 的消费序列，必须 dx 外层。
+        for (int bax = 0; bax < region.SizeX; bax++)
         {
-            if (point.Land && point.Mountain)
+            for (int baz = 0; baz < region.SizeZ; baz++)
             {
-                point.BiomeAltitude = 3 * WIDTH;
-                queue.AddLast(point.Index);
-                explored.Add(point.Index);
+                var point = region.AtIndex(bax + region.SizeX * baz);
+                if (point == null) continue;
+                if (point.Land && point.Mountain)
+                {
+                    point.BiomeAltitude = 3 * WIDTH;
+                    queue.AddLast(point.Index);
+                    explored.Add(point.Index);
+                }
             }
         }
 
@@ -949,21 +963,24 @@ public sealed class AnnotateBiomeAltitude : RegionTask
             {
                 for (int dz = -1; dz <= 1; dz++)
                 {
-                    var point = region.AtOffset(last, dx, dz);
-                    if (point != null && point.Land && point.BiomeAltitude == 0 && !explored.Contains(point.Index))
+                    // Java: region.offset(...) 返回 -1 才算越界；explored.set(next) 对每个未越界邻点**无条件**执行
+                    int nextIndex = region.OffsetIndex(last, dx, dz);
+                    if (nextIndex == -1) continue;
+                    var point = region.AtIndex(nextIndex);
+                    if (point != null && point.Land && point.BiomeAltitude == 0 && !explored.Contains(nextIndex))
                     {
                         if (random.NextInt(13) == 0 && lastPoint.BiomeAltitude != 3 * WIDTH)
                         {
                             point.BiomeAltitude = lastPoint.BiomeAltitude;
-                            queue.AddFirst(point.Index);
+                            queue.AddFirst(nextIndex);
                         }
                         else
                         {
                             point.BiomeAltitude = (sbyte)nextAltitude;
-                            queue.AddLast(point.Index);
+                            queue.AddLast(nextIndex);
                         }
-                        explored.Add(point.Index);
                     }
+                    explored.Add(nextIndex);
                 }
             }
         }
@@ -1115,7 +1132,6 @@ public sealed class AddRiversAndLakes : RegionTask
 
     public void Apply(RegionGenerator.Context context)
     {
-        if (Environment.GetEnvironmentVariable("TFC_NO_RIVER") != null) return; // 临时禁用
         var region = context.Region;
         var random = context.Random;
 

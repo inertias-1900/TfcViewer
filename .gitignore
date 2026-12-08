@@ -5,3 +5,10 @@ publish/win-x64/*.pdb
 *.suo
 .vs/
 *.png
+.pi-tmp/
+
+# 本地诊断产物与临时文件（不入库）
+tmp/
+_backup/
+*.bak
+*.keep

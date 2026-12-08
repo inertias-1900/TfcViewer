@@ -147,6 +147,9 @@ public static class TfcCalendar
         return (float)(time % ticksInYear) / ticksInYear;
     }
 
+    /// <summary>日内进度 [0,1)（ICalendar.getFractionOfDay）</summary>
+    public static float FractionOfDay(long time) => (float)(time % TicksInDay) / TicksInDay;
+
     public static TfcMonth MonthOfYear(long time, int daysInMonth)
         => (TfcMonth)(int)(time / TicksInMonth(daysInMonth) % MonthsInYear);
 
@@ -191,9 +194,14 @@ public sealed class ClimateProfile
     public long ClimateSeed { get; }
     public int TemperatureScale { get; }
 
+    /// <summary>世界生成版本：TFG（3.2.28）与 TFC 4.x 的纬度/日温差公式不同，包络必须同源</summary>
+    public Worldgen Worldgen { get; }
+
     private readonly float[] _monthFactor;    // 每小时：月内插值后的月份修正值
     private readonly float[] _randomOffset;   // 每小时：当日随机偏移 (r1-r2)*3
-    private readonly float[] _hourTerm;       // 每小时：日内项 0.9*hourModifier
+    private readonly float[] _hourTerm;       // 每小时：日内项 0.9*hourModifier（TFG 口径，与纬度无关）
+    private readonly float[] _fractionOfYear; // 每小时：年内进度（TFC 4.x 太阳时用）
+    private readonly float[] _fractionOfDay;  // 每小时：日内进度（TFC 4.x 太阳时用）
 
     public ClimateProfile(ClimateModel model, int daysInMonth, long yearStartTicks = ReferenceYearStartTicks)
     {
@@ -201,11 +209,14 @@ public sealed class ClimateProfile
         DaysInYear = daysInMonth * TfcCalendar.MonthsInYear;
         ClimateSeed = model.ClimateSeed;
         TemperatureScale = model.TemperatureScale;
+        Worldgen = model.Worldgen;
 
         int hours = DaysInYear * TfcCalendar.HoursInDay;
         _monthFactor = new float[hours];
         _randomOffset = new float[hours];
         _hourTerm = new float[hours];
+        _fractionOfYear = new float[hours];
+        _fractionOfDay = new float[hours];
 
         // 每天只算一次随机量（TFC 的日随机只依赖天数）
         var dailyOffset = new float[DaysInYear];
@@ -229,6 +240,8 @@ public sealed class ClimateProfile
                 _randomOffset[i] = dailyOffset[day];
                 int hourOfDay = hour > 12 ? 24 - hour : hour;
                 _hourTerm[i] = 0.3f * (hourOfDay / 6f - 1f) * 3f;
+                _fractionOfYear[i] = TfcCalendar.FractionOfYear(ticks, daysInMonth);
+                _fractionOfDay[i] = TfcCalendar.FractionOfDay(ticks);
             }
         }
     }
@@ -239,38 +252,49 @@ public sealed class ClimateProfile
     /// </summary>
     public TemperatureRange Range(int z, int y, float averageTemperature)
     {
-        // 海平面以上：海拔项是常数，季节/日项线性可叠加 → 走快路径
-        if (y > ClimateModel.SeaLevelY)
-        {
-            float latitude = TemperatureScale == 0 ? 0f : ClimateModel.Triangle(-3f, 15f, 1f / (2f * TemperatureScale), z);
-            float min = float.MaxValue, max = float.MinValue, sum = 0f;
-            for (int i = 0; i < _monthFactor.Length; i++)
-            {
-                float v = _monthFactor[i] * latitude + _randomOffset[i] + _hourTerm[i];
-                if (v < min) min = v;
-                if (v > max) max = v;
-                sum += v;
-            }
+        int n = _monthFactor.Length;
+        float latitudeTerm = LatitudeTerm(z);
+        bool aboveSea = y > ClimateModel.SeaLevelY;
+        float elevation = aboveSea ? Mth.Clamp((y - ClimateModel.SeaLevelY) * 0.16225f, 0f, 17.822f) : 0f;
+        float baseline = averageTemperature - (aboveSea ? elevation : 0f);
 
-            float elevation = Mth.Clamp((y - ClimateModel.SeaLevelY) * 0.16225f, 0f, 17.822f);
-            float baseline = averageTemperature - elevation;
-            return new TemperatureRange(baseline + min, baseline + max, baseline + sum / _monthFactor.Length);
-        }
+        // TFC 4.x 的日内项取自太阳时，随纬度(z)变化 → 每次按 z 重算；TFG 用与纬度无关的预计算值
+        float[]? hourTermByZ = Worldgen == Worldgen.Tfc ? BuildHourTerm(z) : null;
 
-        // 海平面及以下：季节/日变化随深度衰减，逐时刻调原公式（慢路径，但只用于低海拔点）
-        float low = float.MaxValue, high = float.MinValue, acc = 0f;
-        for (int i = 0; i < _monthFactor.Length; i++)
+        float min = float.MaxValue, max = float.MinValue, sum = 0f;
+        for (int i = 0; i < n; i++)
         {
-            long ticks = ReferenceYearStartTicks + (long)i * TfcCalendar.TicksInHour;
-            float monthTemp = _monthFactor[i] * ClimateModel.Triangle(-3f, 15f, 1f / (2f * TemperatureScale), z);
-            float daily = _randomOffset[i] + _hourTerm[i];
-            float v = AtElevation(y, averageTemperature, monthTemp, daily);
-            if (v < low) low = v;
-            if (v > high) high = v;
-            acc += v;
+            float monthTemp = _monthFactor[i] * latitudeTerm;
+            float daily = _randomOffset[i] + (hourTermByZ is null ? _hourTerm[i] : hourTermByZ[i]);
+            float v = aboveSea
+                ? baseline + monthTemp + daily
+                : AtElevation(y, averageTemperature, monthTemp, daily);
+            if (v < min) min = v;
+            if (v > max) max = v;
+            sum += v;
         }
-        return new TemperatureRange(low, high, acc / _monthFactor.Length);
+        return new TemperatureRange(min, max, sum / n);
     }
+
+    /// <summary>TFC 4.x：按纬度算这一年的每小时日内项（0.3 × hourModifier × 3，hourModifier 来自太阳时）</summary>
+    private float[] BuildHourTerm(int z)
+    {
+        int n = _monthFactor.Length;
+        var term = new float[n];
+        for (int i = 0; i < n; i++)
+        {
+            int sunDayTime = SolarModel.SunBasedDayTime(z, TemperatureScale, _fractionOfYear[i], _fractionOfDay[i]);
+            term[i] = 0.3f * SolarModel.HourModifier(sunDayTime) * 3f;
+        }
+        return term;
+    }
+
+    private float LatitudeTerm(int z)
+        => TemperatureScale == 0
+            ? 0f
+            : Worldgen == Worldgen.Tfg
+                ? ClimateModel.Triangle(-3f, 15f, 1f / (2f * TemperatureScale), z)
+                : ClimateModel.Triangle(-18f, 0f, 1f / (4f * TemperatureScale), z - TemperatureScale / 2f);
 
     /// <summary>与 ClimateModel.AdjustTemperatureByElevation 同一公式（静态计算，避免重新构造模型）</summary>
     private static float AtElevation(int y, float averageTemperature, float monthTemperature, float dailyTemperature)
@@ -333,13 +357,20 @@ public sealed class ClimateModel
     public long WorldSeed { get; }
     public int TemperatureScale { get; }
 
+    /// <summary>
+    /// 世界生成版本：决定纬度/日温差用哪一套公式。
+    /// TFG（TFC 3.2.28 fork）与 TFC 4.x 的算法**不同**，见 <see cref="CalcMonthlyTemperature"/>。
+    /// </summary>
+    public Worldgen Worldgen { get; }
+
     /// <summary>气候随机种子：LCG(世界种子, 719283741234)。日随机数由它派生。</summary>
     public long ClimateSeed { get; }
 
-    public ClimateModel(long worldSeed, int temperatureScale)
+    public ClimateModel(long worldSeed, int temperatureScale, Worldgen worldgen = Worldgen.Tfc)
     {
         WorldSeed = worldSeed;
         TemperatureScale = temperatureScale;
+        Worldgen = worldgen;
         ClimateSeed = Trend.Next(worldSeed, ClimateSeedSalt);
     }
 
@@ -357,7 +388,7 @@ public sealed class ClimateModel
         float delta = TfcCalendar.FractionOfMonth(calendarTicks, daysInMonth);
         float monthFactor = Mth.Lerp(delta, TfcMonths.Modifier(month), TfcMonths.Modifier(TfcMonths.Next(month)));
         float monthTemperature = CalcMonthlyTemperature(z, monthFactor);
-        float dailyTemperature = CalcDailyTemperature(calendarTicks);
+        float dailyTemperature = CalcDailyTemperature(z, calendarTicks, daysInMonth);
         return AdjustTemperatureByElevation(y, averageTemperature, monthTemperature, dailyTemperature);
     }
 
@@ -365,20 +396,58 @@ public sealed class ClimateModel
     public float GetAverageMonthlyTemperature(int z, int y, float averageTemperature, float monthFactor)
         => AdjustTemperatureByElevation(y, averageTemperature, CalcMonthlyTemperature(z, monthFactor), 0f);
 
-    /// <summary>纬度项：monthFactor × triangle(-3, 15, 1/(2·temperatureScale), z)。周期 = 2·temperatureScale 格。</summary>
-    public float CalcMonthlyTemperature(int z, float monthTemperatureModifier)
+    /// <summary>
+    /// 纬度项（无月因子）：
+    /// <list type="bullet">
+    /// <item>TFG（TFC 3.2.28 fork）：<c>triangle(-3, 15, 1/(2·scale), z)</c>，值域 12..18 ℃；</item>
+    /// <item>TFC 4.x：<c>triangle(-18, 0, 1/(4·scale), z - scale/2)</c>，值域 -18..18 ℃（周期 4·scale，且整体平移 scale/2）。</item>
+    /// </list>
+    /// </summary>
+    public float LatitudeTerm(int z)
     {
         if (TemperatureScale == 0) return 0f;
-        float frequency = 1f / (2f * TemperatureScale);
-        return monthTemperatureModifier * Triangle(-3f, 15f, frequency, z);
+        return Worldgen == Worldgen.Tfg
+            ? Triangle(-3f, 15f, 1f / (2f * TemperatureScale), z)
+            : Triangle(-18f, 0f, 1f / (4f * TemperatureScale), z - TemperatureScale / 2f);
     }
 
-    /// <summary>日变化：范围约 -3.9 ~ 3.9 ℃（日内正弦 + 当天随机偏移，随机种子只依赖 ClimateSeed 与天数）</summary>
-    public float CalcDailyTemperature(long calendarTime)
+    /// <summary>
+    /// 世界生成基础温度的纬度因子 L(z) ∈ [-1, 1]（+1 最热、−1 最冷）。
+    /// 世界生成用 <c>BaseNoise(false, temperatureScale, …)</c>，在 region 网格上的 128/(2·scale)
+    /// 与按方块坐标的 1/(2·scale) 等价。
+    /// 注意与运行期季节项 <c>mf×(15−3L)</c>（TFG）是两回事：后者只调季节摆幅、不移动均值，
+    /// 所以“冷热”看的是本因子的 L。TFG 没有地理纬度 API，GUI 的纬度读数只能由它反推。
+    /// </summary>
+    public float BaseTemperatureLatitude(int z)
+        => TemperatureScale == 0 ? 0f : Triangle(1f, 0f, 1f / (2f * TemperatureScale), z);
+
+    /// <summary>纬度项 × 月因子</summary>
+    public float CalcMonthlyTemperature(int z, float monthTemperatureModifier)
+        => monthTemperatureModifier * LatitudeTerm(z);
+
+    /// <summary>
+    /// 日变化：
+    /// <list type="bullet">
+    /// <item>TFG（3.2.28）：<c>((rand(day) - rand(day)) + 0.3 × hourModifier) × 3</c>，hourModifier 只看当日小时，与纬度无关；</item>
+    /// <item>TFC 4.x：hourModifier 取自“太阳时”（天顶角模型，随纬度/半球/年内进度变化），见 <see cref="SolarModel"/>。</item>
+    /// </list>
+    /// </summary>
+    public float CalcDailyTemperature(int z, long calendarTime, int daysInMonth)
     {
-        int hourOfDay = TfcCalendar.HourOfDay(calendarTime);
-        if (hourOfDay > 12) hourOfDay = 24 - hourOfDay;
-        float hourModifier = hourOfDay / 6f - 1f;
+        float hourModifier;
+        if (Worldgen == Worldgen.Tfg)
+        {
+            int hourOfDay = TfcCalendar.HourOfDay(calendarTime);
+            if (hourOfDay > 12) hourOfDay = 24 - hourOfDay;
+            hourModifier = hourOfDay / 6f - 1f;
+        }
+        else
+        {
+            float fractionOfYear = TfcCalendar.FractionOfYear(calendarTime, daysInMonth);
+            float fractionOfDay = TfcCalendar.FractionOfDay(calendarTime);
+            int sunBasedDayTime = SolarModel.SunBasedDayTime(z, TemperatureScale, fractionOfYear, fractionOfDay);
+            hourModifier = SolarModel.HourModifier(sunBasedDayTime);
+        }
 
         long day = TfcCalendar.TotalDays(calendarTime);
         var random = SeededRandom(day, DailyTemperatureSalt);

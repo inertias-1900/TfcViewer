@@ -17,11 +17,19 @@ public sealed record BiomeInfo(
 /// </summary>
 public static class ViewerQuery
 {
-    /// <summary>等价 Java BiomeSourceExtension.getBiomeExtension：层链输出 + 河流边检测覆盖为 RIVER</summary>
+    /// <summary>
+    /// 等价 Java BiomeSourceExtension.getBiomeExtension：层链输出 + 河流边检测覆盖为 RIVER。
+    /// 表必须跟 worldgen 走：TFG fork 的 BiomeSourceExtensionMixin 返回 <c>TFGBiomes.RIVER</c>，
+    /// 且 hasRivers() 用的是 TFG 自己的 noRivers 名单（多了 ocean/lake）。
+    /// 用错表会把 TFG 的 GRASSY_DUNES(41) 当成 TFC 的 RIVER(41) 覆写成“河流”，
+    /// 而真正的 TFG RIVER(31) 又被当成 TFC 的 SHORE(31) 跳过河流检测。
+    /// </summary>
     public static int GetBiomeId(RegionGenerator rg, int quartX, int quartZ)
     {
+        bool tfg = rg.Worldgen == Worldgen.Tfg;
         int biomeId = rg.BiomeLayerArea.Get(quartX, quartZ);
-        if (TFCLayers.HasRivers(biomeId))
+        bool hasRivers = tfg ? TfgLayers.HasRivers(biomeId) : TFCLayers.HasRivers(biomeId);
+        if (hasRivers)
         {
             // getPartition(quartX << 2, quartZ << 2)：quart→block 坐标（同位），再 block→grid
             var partitionPoint = rg.GetOrCreatePartitionPoint(
@@ -31,11 +39,15 @@ public static class ViewerQuery
             foreach (var edge in partitionPoint.Rivers)
             {
                 if (edge.Fractal.Intersect(exactGridX, exactGridZ, 0.08f))
-                    return TFCLayers.RIVER;
+                    return tfg ? TfgLayers.RIVER : TFCLayers.RIVER;
             }
         }
         return biomeId;
     }
+
+    /// <summary>层链原始输出（未经河流覆写），诊断用</summary>
+    public static int GetBiomeIdNoRiver(RegionGenerator rg, int quartX, int quartZ)
+        => rg.BiomeLayerArea.Get(quartX, quartZ);
 
     /// <summary>点击查询：群系（含河流）、温度、降水、气候类型、置信度</summary>
     /// <remarks>
@@ -47,7 +59,7 @@ public static class ViewerQuery
         int quartX = blockX >> 2;
         int quartZ = blockZ >> 2;
         int biomeId = GetBiomeId(rg, quartX, quartZ);
-        string biome = TFCLayers.GetFromLayerId(biomeId);
+        string biome = BiomeNames.Get(rg.Worldgen, biomeId);
 
         var p = rg.GetOrCreateRegionPoint(Units.BlockToGrid(blockX), Units.BlockToGrid(blockZ));
         string climate = ClassifyClimate(p.Temperature, p.Rainfall);

@@ -13,8 +13,9 @@ public static class Units
     public const int CELL_WIDTH_IN_PARTITION = (1 << PARTITION_BITS);
     public const int CELL_WIDTH_IN_GRID = CELL_WIDTH_IN_PARTITION * PARTITION_WIDTH_IN_GRID;
 
-    public const int REGION_RADIUS_IN_GRID = CELL_WIDTH_IN_GRID + 5;
-    public const int REGION_WIDTH_IN_GRID = 1 + 2 * REGION_RADIUS_IN_GRID;
+    /// <summary>region 半径（grid）。TFC 4.x = CELL+5 = 101；TFG fork(3.2.x) = CELL+4 = 100。由 RegionGenerator 按 worldgen 设置。</summary>
+    public static int RegionRadiusInGrid = CELL_WIDTH_IN_GRID + 5;
+    public static int RegionWidthInGrid => 1 + 2 * RegionRadiusInGrid;
 
     public const int QUART_BITS = 2;
     public const int GRID_BITS = 7;
@@ -61,13 +62,27 @@ public sealed class Region
         int cx = FNLite.FastRound(cell.x);
         int cz = FNLite.FastRound(cell.y);
 
-        this.minX = cx - Units.REGION_RADIUS_IN_GRID;
-        this.minZ = cz - Units.REGION_RADIUS_IN_GRID;
-        this.maxX = cx + Units.REGION_RADIUS_IN_GRID;
-        this.maxZ = cz + Units.REGION_RADIUS_IN_GRID;
+        this.minX = cx - Units.RegionRadiusInGrid;
+        this.minZ = cz - Units.RegionRadiusInGrid;
+        this.maxX = cx + Units.RegionRadiusInGrid;
+        this.maxZ = cz + Units.RegionRadiusInGrid;
 
         this.sizeX = 1 + maxX - minX;
         this.sizeZ = 1 + maxZ - minZ;
+    }
+
+    /// <summary>诊断用：整表快照</summary>
+    public RegionPoint[] SnapshotPoints()
+    {
+        var copy = new RegionPoint[data.Length];
+        for (int i = 0; i < data.Length; i++) copy[i] = data[i] == null ? null! : data[i].Clone();
+        return copy;
+    }
+
+    /// <summary>诊断用：从快照还原整表</summary>
+    public void RestorePoints(RegionPoint[] snapshot)
+    {
+        for (int i = 0; i < data.Length; i++) { if (data[i] != null && snapshot[i] != null) data[i].CopyFrom(snapshot[i]); }
     }
 
     public IEnumerable<RegionPoint> Points()
@@ -83,6 +98,14 @@ public sealed class Region
     public RegionPoint? At(int gridX, int gridZ) => IsIn(gridX, gridZ) ? data[IndexOf(gridX, gridZ)] : null;
 
     public RegionPoint AtIndex(int index) => data[index];
+
+    /// <summary>等价 Java Region.offset(index,dx,dz)：越界返回 -1；注意与 AtOffset 的区别——后者把"越界"和"槽位为 null"都压成 null。</summary>
+    public int OffsetIndex(int index, int dx, int dz)
+    {
+        int localX = dx + (index % sizeX);
+        int localZ = dz + (index / sizeX);
+        return localX >= 0 && localX < sizeX && localZ >= 0 && localZ < sizeZ ? localX + sizeX * localZ : -1;
+    }
 
     public RegionPoint? AtOffset(int index, int dx, int dz)
     {
@@ -153,6 +176,22 @@ public sealed class Region
         private const short FLAG_COASTAL_MOUNTAIN = 0b100000;
         private const short FLAG_VOLCANIC = 0b1000000;
         private const short FLAG_BARRIER_ISLAND = 0b10000000;
+
+        /// <summary>诊断用：浅拷贝（全部字段都是值类型）</summary>
+        public RegionPoint Clone() => (RegionPoint)MemberwiseClone();
+
+        /// <summary>诊断用：从快照还原字段</summary>
+        public void CopyFrom(RegionPoint o)
+        {
+            DistanceToOcean = o.DistanceToOcean; DistanceToDeepOcean = o.DistanceToDeepOcean;
+            DistanceToEdge = o.DistanceToEdge; DistanceToWestCoast = o.DistanceToWestCoast;
+            DistanceToLand = o.DistanceToLand; BaseLandHeight = o.BaseLandHeight;
+            BiomeAltitude = o.BiomeAltitude; OceanDepth = o.OceanDepth;
+            Rainfall = o.Rainfall; RainfallVariance = o.RainfallVariance;
+            Temperature = o.Temperature; Divergence = o.Divergence;
+            Biome = o.Biome; Rock = o.Rock; IsSurfaceRockKarst = o.IsSurfaceRockKarst;
+            HotSpotAge = o.HotSpotAge; flags = o.flags;
+        }
 
         public sbyte DistanceToOcean = 0;
         public sbyte DistanceToDeepOcean = 0;

@@ -120,6 +120,12 @@ public sealed class XoroshiroRandomSource : RandomSource
 
     private long stateLo, stateHi;
 
+    /// <summary>诊断用：nextLong 状态步进计数（一次 nextInt/nextFloat 也计 1）</summary>
+    public long DrawCount;
+
+    /// <summary>诊断用：跳过 n 次 nextLong（等价连续调用 n 次）</summary>
+    public void SkipLongs(int n) { for (int i = 0; i < n; i++) NextLong(); }
+
     public XoroshiroRandomSource(long seed)
     {
         (long l, long h) = RandomSupport.UpgradeSeedTo128bit(seed);
@@ -152,6 +158,7 @@ public sealed class XoroshiroRandomSource : RandomSource
     /// <summary>Xoroshiro128PlusPlus.nextLong()：单次状态步进，64 位全量输出</summary>
     private long NextLongInternal()
     {
+        DrawCount++;
         long l = stateLo;
         long h = stateHi;
         long result = unchecked(LongRotateLeft(l + h, 17) + l);
@@ -239,7 +246,14 @@ public sealed class Seed
             Console.Error.WriteLine($"[SEED] -> {v}");
         return v;
     }
-    public RandomSource Fork() => new XoroshiroRandomSource(Next(), Next());
+            /// <summary>MC RandomSource.nextInt()（32 位）。TFC 3.2.x 用它取温度/降水噪声种子。</summary>
+    public int NextInt()
+    {
+        if (next == null) throw new InvalidOperationException("Unsafe to use NextInt() in this context");
+        return next.NextInt();
+    }
+
+public RandomSource Fork() => new XoroshiroRandomSource(Next(), Next());
     public Seed ForkStable() => Of(seed);
 }
 

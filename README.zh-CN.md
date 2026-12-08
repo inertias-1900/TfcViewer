@@ -51,10 +51,38 @@ dotnet build -c Release
 ./bin/Release/net8.0/tfcviewer testseed2 512 16 biome out.png
 ```
 
+## 群峦格雷（TFG）模式
+
+除官方 TFC 外，本工具支持 **TerraFirmaGreg Modern 0.13.19**（内含 TFC fork 3.2.28 + 自有世界生成）的离线预览：
+
+```bash
+# TFG 模式出图（也接受 --worldgen=tfg / --worldgen=terrafirmagreg）
+tfcviewer 4829447027606615135 512 16 biome out.png --tfg
+```
+
+TFG 的 region 层生成已与真实服务器**逐字段一致**：种子 `4829447027606615135` 的
+102×130 区域、8136 点、**19/19 字段 100%**（温度/降水/群系/海拔/海洋深度/岩石/喀斯特/
+河流/湖泊/热点/山脉标记…）。对拍基线见 `tests/truth/`。
+
+诊断子命令（用于与服务器逐点对拍）：
+
+| 命令 | 用途 |
+|---|---|
+| `--dump-points <seed> <gx0> <gz0> <gx1> <gz1> [--tfg]` | 导出窗口内 region 点字段 CSV |
+| `--dump-region <seed> <gx> <gz>` | 导出点所在**整区域**的全部点（对拍用） |
+| `--dump-cells <gx:gz;...> <seed>` | 导出 sampleCell 结果（Voronoi 中心） |
+| `--solve-rng <csv> <maxK> [seed]` | 反解 ChooseBiomes 用的 rngSeed（已用于定位随机流错位） |
+| `TFC_TASK_LOG=1` | 每个 region 任务结束时的随机抽取计数与探针值 |
+
+> 会改变生成结果的调试后门已全部移除；上述开关均为只读诊断。
+
 ## 目录结构
 
 - `src/` — 引擎（Core/Mth/随机源、Noise、Settings、Region 生成任务、河流生成、群系层链）+ CLI + 查询 API
+- `src/Tfg*` — TFG fork 的独立世界生成实现（109 层群系、自定义 region 任务链），TFC 路径不受影响
 - `gui/` — WinForms 查看器（共享引擎源码）
+- `tests/truth/` — 服务器导出的真值基线（TFG region 快照）
+- `docs/TODO.md` — 未完成项与已知差异
 - `publish/` — Windows 发布包
 
 ## 一致性验证
@@ -62,6 +90,11 @@ dotnet build -c Release
 - 河流生成：562 条（与 Java 一致）、任务随机探针逐值一致
 - 区域数据：15251 点全量 dump（biome/land/ocean/河流/湖泊标记）0 差异
 - 512×512 渲染：testseed2（= -1162099057）与 12345 均 0/262144 像素差异
+- **TFG region 层**：8136 点 × 19 字段 100%（基线 `tests/truth/tfg_region_102x130.csv.gz`）
+- **TFG chunk 层**：15174/15174 chunk 100%（15 个 region，基线 `tests/truth/tfg_chunks_15regions_truth.csv.gz`）
+- **TFG quart 层**：242784/242784 quart 100%（1 quart = 4 方块，1:1 真实分辨率，基线 `tests/truth/tfg_quarts_15regions_truth.csv.gz`）
+
+对拍方法见 `tests/truth/README.md`。
 
 ## 许可说明
 

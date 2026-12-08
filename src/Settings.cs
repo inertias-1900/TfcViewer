@@ -204,6 +204,59 @@ public static class Defaults
         return RockLayerSettings.Decode(data);
     }
 
+    /// <summary>TFG fork(3.2.28) 的 rock_layer_settings：直接取自服务器 level.dat（11 层，顺序与 TFC 4.x 不同）</summary>
+    public static RockLayerSettings TfgRockLayerSettings()
+    {
+        var rocks = new Dictionary<string, Holder<RockSettings>>
+        {
+            ["andesite"] = Holder<RockSettings>.Direct(Rock("andesite")),
+            ["basalt"] = Holder<RockSettings>.Direct(Rock("basalt")),
+            ["chalk"] = Holder<RockSettings>.Direct(Rock("chalk", true)),
+            ["chert"] = Holder<RockSettings>.Direct(Rock("chert")),
+            ["claystone"] = Holder<RockSettings>.Direct(Rock("claystone")),
+            ["conglomerate"] = Holder<RockSettings>.Direct(Rock("conglomerate")),
+            ["dacite"] = Holder<RockSettings>.Direct(Rock("dacite")),
+            ["diorite"] = Holder<RockSettings>.Direct(Rock("diorite")),
+            ["dolomite"] = Holder<RockSettings>.Direct(Rock("dolomite", true)),
+            ["gabbro"] = Holder<RockSettings>.Direct(Rock("gabbro")),
+            ["gneiss"] = Holder<RockSettings>.Direct(Rock("gneiss")),
+            ["granite"] = Holder<RockSettings>.Direct(Rock("granite")),
+            ["limestone"] = Holder<RockSettings>.Direct(Rock("limestone", true)),
+            ["marble"] = Holder<RockSettings>.Direct(Rock("marble", true)),
+            ["phyllite"] = Holder<RockSettings>.Direct(Rock("phyllite")),
+            ["quartzite"] = Holder<RockSettings>.Direct(Rock("quartzite")),
+            ["rhyolite"] = Holder<RockSettings>.Direct(Rock("rhyolite")),
+            ["schist"] = Holder<RockSettings>.Direct(Rock("schist")),
+            ["shale"] = Holder<RockSettings>.Direct(Rock("shale")),
+            ["slate"] = Holder<RockSettings>.Direct(Rock("slate")),
+            ["tuff"] = Holder<RockSettings>.Direct(Rock("tuff")),
+        };
+
+        var data = new RockLayerSettings.Data(
+            rocks,
+            new List<string> { "gneiss", "schist", "diorite", "granite", "gabbro" },
+            new List<RockLayerSettings.LayerData>
+            {
+                new("felsic", Lm("granite", "bottom")),
+                new("intermediate", Lm("diorite", "bottom")),
+                new("mafic", Lm("gabbro", "bottom")),
+                new("igneous_extrusive", Lm("basalt", "mafic", "andesite", "intermediate", "rhyolite", "felsic", "dacite", "intermediate")),
+                new("igneous_extrusive_x2", Lm("basalt", "igneous_extrusive", "andesite", "igneous_extrusive", "rhyolite", "igneous_extrusive", "dacite", "igneous_extrusive")),
+                new("phyllite", Lm("phyllite", "bottom", "schist", "bottom", "gneiss", "bottom")),
+                new("slate", Lm("slate", "bottom", "phyllite", "phyllite")),
+                new("marble", Lm("marble", "bottom")),
+                new("quartzite", Lm("quartzite", "bottom")),
+                new("sedimentary", Lm("shale", "slate", "chert", "quartzite", "claystone", "slate", "limestone", "marble", "dolomite", "marble", "chalk", "marble", "conglomerate", "slate")),
+                new("uplift", Lm("quartzite", "bottom", "marble", "bottom", "granite", "sedimentary", "slate", "phyllite", "diorite", "sedimentary", "gabbro", "sedimentary")),
+            },
+            new List<string> { "igneous_extrusive" },
+            new List<string> { "igneous_extrusive", "sedimentary" },
+            new List<string> { "igneous_extrusive", "igneous_extrusive_x2" },
+            new List<string> { "sedimentary", "uplift" });
+
+        return RockLayerSettings.Decode(data);
+    }
+
     public static Settings DefaultSettings()
     {
         return new Settings(

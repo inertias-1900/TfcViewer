@@ -368,9 +368,12 @@ public sealed class Cellular2D : Noise2D
     private readonly int sample;
     private double frequency;
 
-    public Cellular2D(long seed) : this(seed, 0.43701595f, 1) { }
-    public Cellular2D(long seed, int sample) : this(seed, 0.43701595f, sample) { }
-    public Cellular2D(long seed, float jitter, int sample)
+    public Cellular2D(long seed) : this(seed, Jitter, 1) { }
+    public Cellular2D(long seed, int sample) : this(seed, Jitter, sample) { }
+    /// <summary>fork 的 Cellular2D.JITTER 是 **double**（javap -constants: 0.43701595067977905d）；用 float 会在 Voronoi 临界点翻转归属</summary>
+    public const double Jitter = 0.43701595067977905;
+
+    public Cellular2D(long seed, double jitter, int sample)
     {
         // HashCommon.long2int
         this.seed = (int)(seed ^ (seed >> 32));
@@ -421,8 +424,8 @@ public sealed class Cellular2D : Noise2D
                 int hash = FNLite.Hash(seed, xPrimed, yPrimed);
                 int idx = hash & (255 << 1);
 
-                double vecX = xi + FNLite.RandVecs2D[idx] * jitter;
-                double vecY = yi + FNLite.RandVecs2D[idx | 1] * jitter;
+                double vecX = xi + (double)FNLite.RandVecs2D[idx] * jitter;
+                double vecY = yi + (double)FNLite.RandVecs2D[idx | 1] * jitter;
 
                 double newDistanceX = vecX - x;
                 double newDistanceY = vecY - y;

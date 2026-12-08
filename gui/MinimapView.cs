@@ -59,9 +59,9 @@ public sealed class MinimapView : UserControl
         if (Bpp > 0 && WorldWidth > 0)
         {
             double left = ViewCx - WorldWidth / 2.0;
-            double top = ViewCz + WorldHeight / 2.0;        // 北（大 Z）在上
+            double top = ViewCz - WorldHeight / 2.0;        // 北（小 Z）在上
             double x0 = (ViewCx - ViewSpan / 2.0 - left) / Bpp;
-            double y0 = (top - (ViewCz + ViewSpan / 2.0)) / Bpp;
+            double y0 = (ViewCz - ViewSpan / 2.0 - top) / Bpp;
             double w = ViewSpan / Bpp;
             double h = ViewSpan / Bpp;
             using var pen = new Pen(Color.White, 2f);
@@ -88,7 +88,7 @@ public sealed class MinimapView : UserControl
     {
         if (Bpp <= 0) return;
         double cx = ViewCx - WorldWidth / 2.0 + p.X * Bpp;
-        double cz = ViewCz + WorldHeight / 2.0 - p.Y * Bpp;
+        double cz = ViewCz - WorldHeight / 2.0 + p.Y * Bpp;
         Jump?.Invoke(cx, cz);
     }
 }

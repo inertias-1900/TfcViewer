@@ -3,8 +3,16 @@ using TfcViewer.Core;
 using TfcViewer.World;
 using TfcViewer.Noise;
 using TfcViewer.World.Layer;
+using TfcViewer.World.Tfg;
 
 namespace TfcViewer.World.Region;
+
+/// <summary>世界生成版本：Tfc = TFC 4.2.x（1.20.1 原版层链）；Tfg = TerraFirmaGreg（TFC 3.2.28 fork + 移植的 4.1.x 层链）</summary>
+public enum Worldgen
+{
+    Tfc,
+    Tfg,
+}
 
 /// <summary>RegionPartition（等价 TFC record；河流边收集）</summary>
 public sealed class RegionPartition
@@ -56,7 +64,10 @@ public sealed class SimpleCache<T>
 public static class BiomeNoise
 {
     public static Cellular2D ContinentCellNoise(float scaleFactor, long seed)
-        => new Cellular2D(seed, 2).Spread(scaleFactor / Units.CELL_WIDTH_IN_GRID);
+        // fork 的 RegionGenerator: new Cellular2D(random.nextLong()).spread(0.010416666977107525)
+        // —— 单参构造 => 采样邻域 sample=1（3x3）。用 2 会搜到 3x3 之外的更近中心，
+        // 在 Voronoi 临界点上翻转 cell 归属（实测 (-20,-100) 会错判）。
+        => new Cellular2D(seed, 1).Spread(scaleFactor / Units.CELL_WIDTH_IN_GRID);
 
     public static Noise2D ActiveHotSpots(long seed)
     {
@@ -126,333 +137,437 @@ public static class BiomeNoise
 }
 
 /// <summary>RegionGenerator（等价 TFC；离线视图主入口）</summary>
-public sealed class RegionGenerator
-{
-    public enum Task
-    {
-        Init,
-        AnnotateDistanceToCellEdge,
-        AnnotateBoundaryTypes,
-        AddContinents,
-        FloodFillSmallOceans,
-        AddHotspots,
-        AnnotateDistanceToOcean,
-        AnnotateDistanceToDeepOcean,
-        AnnotateBaseLandHeight,
-        AnnotateDistanceToWestCoast,
-        AddMountains,
-        AddIslands,
-        AnnotateBiomeAltitude,
-        AnnotateClimate,
-        ChooseRocks,
-        AnnotateKarstSurface,
-        AddRiversAndLakes,
-        ChooseBiomes,
-    }
+	public sealed class RegionGenerator
+	{
+		public enum Task
+		{
+			Init,
+			AnnotateDistanceToCellEdge,
+			AnnotateBoundaryTypes,
+			AddContinents,
+			FloodFillSmallOceans,
+			AddHotspots,
+			AnnotateDistanceToOcean,
+			AnnotateDistanceToDeepOcean,
+			AnnotateBaseLandHeight,
+			AnnotateDistanceToWestCoast,
+			AddMountains,
+			AddIslands,
+			AnnotateBiomeAltitude,
+			AnnotateClimate,
+			ChooseRocks,
+			AnnotateKarstSurface,
+			AddRiversAndLakes,
+			ChooseBiomes
+		}
 
-    private static readonly RegionTask[] TASKS =
-    {
-        Init.Instance,
-        AnnotateDistanceToCellEdge.Instance,
-        AnnotateBoundaryTypes.Instance,
-        AddContinentsAndSetOceanDepths.Instance,
-        FloodFillSmallOceans.Instance,
-        AddHotspots.Instance,
-        AnnotateDistanceToOcean.Instance,
-        AnnotateDistanceToDeepOcean.Instance,
-        AnnotateBaseLandHeight.Instance,
-        AnnotateDistanceToWestCoast.Instance,
-        AddMountainsAndBarrierIslands.Instance,
-        AddIslands.Instance,
-        AnnotateBiomeAltitude.Instance,
-        AnnotateClimate.Instance,
-        ChooseRocks.Instance,
-        KarstSurfaceRocks.Instance,
-        AddRiversAndLakes.Instance,
-        ChooseBiomes.Instance,
-    };
+		public sealed class Context
+		{
+			public readonly Cellular2D.Cell RegionCell;
 
-    private static double Triangle(double frequency, double value)
-        => Math.Abs(4f * frequency * value + 1f - 4f * Mth.Floor(frequency * value + 0.75f)) - 1f;
+			public readonly RandomSource Random;
 
-    private static Noise2D BaseNoise(bool axisIsX, float scale, float constant)
-    {
-        float frequency = Units.GRID_WIDTH_IN_BLOCK / (2f * scale);
-        return scale == 0
-            ? Noise2D.Fn((x, z) => constant)
-            : axisIsX
-                ? Noise2D.Fn((x, z) => Triangle(frequency, x))
-                : Noise2D.Fn((x, z) => Triangle(frequency, z));
-    }
+			public readonly Region Region;
 
-    public readonly Cellular2D CellNoise;
-    public readonly Noise2D ContinentNoise;
-    public readonly Noise2D TemperatureNoise;
-    public readonly Noise2D OceanicInfluenceNoise;
-    public readonly Noise2D RainfallNoise;
-    public readonly Noise2D RainfallVarianceNoise;
-    public readonly Settings Settings;
-    public readonly Noise2D HotSpotAgeNoise;
-    public readonly Noise2D HotSpotIntensityNoise;
-    public readonly Cellular2D PlateRegionNoise;
-    public readonly Area BiomeArea;
-    public readonly Area RockArea;
+			private readonly RegionGenerator generator;
 
-    private readonly Seed seed;
-    private readonly SimpleCache<Region> cellCache = new();
-    private readonly SimpleCache<RegionPartition> partitionCache = new();
+			public RegionGenerator Generator => generator;
 
-    public RegionGenerator(Settings settings, Seed seed)
-    {
-        this.Settings = settings;
-        this.seed = seed;
+			public Settings Settings => generator.Settings;
 
-        this.CellNoise = ContinentCellNoise(1f);
+			public Context(RegionGenerator generator, Cellular2D.Cell regionCell, Seed seed)
+			{
+				this.generator = generator;
+				RegionCell = regionCell;
+				Region = new Region(regionCell);
+				long seed2 = generator.regionSeed ^ (BitConverter.SingleToInt32Bits((float)regionCell.noise) * 7189234123L);
+				generator.LastRegionSeed = seed2; // 诊断用：反解 rngSeed 时需要复现该区域的随机流
+				generator.LastRegion = Region;
+				Random = new XoroshiroRandomSource(seed2);
+			}
 
-        float min = settings.Continentalness * 10f - 2.5f; // [0,1] 默认 0.5 -> 2.5
-        this.ContinentNoise = CellNoise.Then(c => 1 - c.f1 / (0.37f + c.f2))
-            .LazyProduct(new OpenSimplex2D(seed.Next())
-                .Spread(0.24f)
-                .Scaled(min, 8.7f)
-                .Octaves(4));
+			public Context RunTasks()
+			{
+				RegionTask[] tasks = generator.tasks;
+				foreach (RegionTask regionTask in tasks)
+				{
+					regionTask.Apply(this);
+					if (Environment.GetEnvironmentVariable("TFC_TASK_LOG") != null || File.Exists("/tmp/cs_task_marker"))
+					{
+						RandomSource randomSource = RandomSourceDump.TryClone(Random);
+						File.AppendAllText(Path.Combine(Path.GetTempPath(), "cs_tasks.log"), $"[TASK] {regionTask.GetType().Name} draws={(Random as XoroshiroRandomSource)?.DrawCount} probeNL={randomSource.NextLong()}\n");
+					}
+				}
+				return this;
+			}
+		}
 
-        this.TemperatureNoise = BaseNoise(false, settings.TemperatureScale, settings.TemperatureConstant)
-            .Scaled(-20f, 30f)
-            .Add(new OpenSimplex2D(seed.Next())
-                .Octaves(2)
-                .Spread(0.15f)
-                .Scaled(-3f, 3f));
+		private static readonly RegionTask[] TASKS = new RegionTask[18]
+		{
+			Init.Instance,
+			AnnotateDistanceToCellEdge.Instance,
+			AnnotateBoundaryTypes.Instance,
+			AddContinentsAndSetOceanDepths.Instance,
+			FloodFillSmallOceans.Instance,
+			AddHotspots.Instance,
+			AnnotateDistanceToOcean.Instance,
+			AnnotateDistanceToDeepOcean.Instance,
+			AnnotateBaseLandHeight.Instance,
+			AnnotateDistanceToWestCoast.Instance,
+			AddMountainsAndBarrierIslands.Instance,
+			AddIslands.Instance,
+			AnnotateBiomeAltitude.Instance,
+			AnnotateClimate.Instance,
+			ChooseRocks.Instance,
+			KarstSurfaceRocks.Instance,
+			AddRiversAndLakes.Instance,
+			ChooseBiomes.Instance
+		};
 
-        this.OceanicInfluenceNoise = new OpenSimplex2D(seed.Next())
-            .Spread(0.02f);
+		private static readonly RegionTask[] TFG_TASKS = new RegionTask[16]
+		{
+			TfgInit.Instance,
+			TfgAddContinents.Instance,
+			AnnotateDistanceToCellEdge.Instance,
+			FloodFillSmallOceans.Instance,
+			TfgAddIslands.Instance,
+			TfgAddHotspots.Instance,
+			TfgAnnotateDistanceToOcean.Instance,
+			AnnotateBaseLandHeight.Instance,
+			TfgAnnotateDistanceToWestCoast.Instance,
+			TfgAddMountains.Instance,
+			AnnotateBiomeAltitude.Instance,
+			TfgAnnotateClimate.Instance,
+			TfgChooseRocks.Instance,
+			TfgKarstSurfaceRocks.Instance,
+			TfgChooseBiomes.Instance,
+			TfgAddRiversAndLakes.Instance
+		};
 
-        this.RainfallNoise = BaseNoise(true, settings.RainfallScale, settings.RainfallConstant)
-            .Scaled(0f, 500f)
-            .Add(new OpenSimplex2D(seed.Next())
-                .Octaves(2)
-                .Spread(0.15f)
-                .Scaled(-80f, 40f));
+		/// <summary>诊断用：最近一次 Context 构造用的区域随机种子</summary>
+		public long LastRegionSeed;
 
-        this.RainfallVarianceNoise = new OpenSimplex2D(seed.Next())
-            .Octaves(2)
-            .Spread(0.1f)
-            .Scaled(0f, 20f);
+		/// <summary>诊断用：最近一次生成的区域</summary>
+		public Region? LastRegion;
 
-        this.HotSpotAgeNoise = BiomeNoise.HotSpotAge(seed.SeedValue).Spread(128);
-        this.HotSpotIntensityNoise = BiomeNoise.HotSpotIntensity(seed.SeedValue).Spread(128);
-        this.PlateRegionNoise = BiomeNoise.PlateRegions(seed.SeedValue).Spread(128);
+		public readonly Cellular2D CellNoise;
 
-        // 层链（与游戏一致的种子消费顺序）
-        var biomeAreaFactory = TfcViewer.World.Layer.TFCLayers.CreateUniformLayer(seed, 2);
-        var rockAreaFactory = TfcViewer.World.Layer.TFCLayers.CreateUniformLayer(seed, 3);
-        this.BiomeArea = biomeAreaFactory();
-        this.RockArea = rockAreaFactory();
+		public readonly Noise2D ContinentNoise;
 
-        // 保持与游戏一致的 seed 消费序列（RegionChunkDataGenerator 的 5 个噪声种子）
-        seed.Next();
-        seed.Next();
-        seed.Next();
-        seed.Next();
-        seed.Next();
+		public readonly Noise2D TemperatureNoise;
 
-        // biome layer chain: 懒创建（等价 Java ConcurrentArea）
-        // 注：种子状态与 Java 一致（region tasks 不消耗此 seed 对象）
-    }
+		public readonly Noise2D OceanicInfluenceNoise;
 
-    public Seed Seed => seed;
+		public readonly Noise2D RainfallNoise;
 
-    private Area? biomeLayerArea;
-    /// <summary>层链输出（等价 RegionBiomeSource 的 biomeLayer；懒创建）</summary>
-    public Area BiomeLayerArea => biomeLayerArea ??= TfcViewer.World.Layer.TFCLayers.CreateRegionBiomeLayer(this, seed)();
+		public readonly Noise2D RainfallVarianceNoise;
 
-    public Cellular2D ContinentCellNoise(float scaleFactor)
-        => BiomeNoise.ContinentCellNoise(scaleFactor, seed.SeedValue);
+		public readonly Settings Settings;
 
-    public double GetDivergence(Region.RegionPoint point)
-    {
-        var thisCell = CellNoise.GetCell(point.X, point.Z);
-        double thisX = thisCell.x;
-        double thisY = thisCell.y;
-        double adjacentX = thisCell.nx;
-        double adjacentY = thisCell.ny;
-        var adjacentCell = CellNoise.GetCell(adjacentX, adjacentY);
+		public readonly Noise2D HotSpotAgeNoise;
 
-        double thisVX = GetVX(thisCell.noise);
-        double thisVY = GetVY(thisCell.noise);
-        double adjacentVX = GetVX(adjacentCell.noise);
-        double adjacentVY = GetVY(adjacentCell.noise);
+		public readonly Noise2D HotSpotIntensityNoise;
 
-        double convergeX = GetDivergence(thisX, adjacentX, thisVX, adjacentVX);
-        double convergeY = GetDivergence(thisY, adjacentY, thisVY, adjacentVY);
-        return convergeX + convergeY;
-    }
+		public readonly Cellular2D PlateRegionNoise;
 
-    public static double GetDivergence(double x0, double x1, double v0, double v1)
-    {
-        double dvx = v1 - v0;
-        return x0 < x1 ? dvx : -dvx;
-    }
+		public readonly Area BiomeArea;
 
-    public double GetVX(double noise) => Helpers.HashDouble(noise, 95274);
-    public double GetVY(double noise) => Helpers.HashDouble(noise, 894824);
+		public readonly Area RockArea;
 
-    public float ContinentFactor(Region.RegionPoint point)
-    {
-        if (Settings.FiniteContinents)
-        {
-            int scaleX = Settings.RainfallScale;
-            int scaleZ = Settings.TemperatureScale;
-            return Math.Min(
-                scaleX == 0 ? 1f : (float)Mth.ClampedMap(Math.Abs(Units.GridToBlock(point.X)), scaleX, 1.2f * scaleX, 1, 0),
-                scaleZ == 0 ? 1f : (float)Mth.ClampedMap(Math.Abs(Units.GridToBlock(point.Z) - 0.5f * scaleZ), scaleZ, 1.2f * scaleZ, 1, 0));
-        }
-        return 1f;
-    }
+		public readonly Worldgen Worldgen;
 
-    public RockSettings GetSurfaceRock(Region.RegionPoint point)
-        => Settings.RockLayerSettings.SampleAtLayer(point.Rock, 0);
+		public readonly TFGCellular2D? TfgPlateRegionNoise;
 
-    public RegionPartition.Point GetOrCreatePartitionPoint(int gridX, int gridZ)
-        => GetOrCreatePartition(gridX, gridZ).Get(gridX, gridZ);
+		private readonly RegionTask[] tasks;
 
-    private RegionPartition GetOrCreatePartition(int gridX, int gridZ)
-    {
-        int cellX = Units.GridToCell(gridX);
-        int cellZ = Units.GridToCell(gridZ);
+		private readonly Seed seed;
 
-        var entry = partitionCache.GetIfPresent(cellX, cellZ);
-        if (entry == null)
-        {
-            entry = CreatePartition(cellX, cellZ);
-            partitionCache.Set(cellX, cellZ, entry);
-        }
-        return entry;
-    }
+		/// <summary>传给 Region.Context 的种子：TFC=levelSeed；TFG=fork 的 random.nextLong()（≠ levelSeed）</summary>
+		private readonly long regionSeed;
 
-    private RegionPartition CreatePartition(int cellX, int cellZ)
-    {
-        var nearbyRegions = GetAllRegionsIn3x3CellArea(cellX, cellZ);
-        var partition = new RegionPartition(cellX, cellZ);
+		private readonly SimpleCache<Region> cellCache = new SimpleCache<Region>();
 
-        foreach (var region in nearbyRegions)
-        {
-            foreach (var edge in region.Rivers)
-            {
-                for (int partX = edge.MinPartX; partX <= edge.MaxPartX; partX++)
-                {
-                    for (int partZ = edge.MinPartZ; partZ <= edge.MaxPartZ; partZ++)
-                    {
-                        if (partition.IsIn(partX, partZ))
-                        {
-                            partition.GetFromPart(partX, partZ).Rivers.Add(edge);
-                        }
-                    }
-                }
-            }
-        }
-        return partition;
-    }
+		private readonly SimpleCache<RegionPartition> partitionCache = new SimpleCache<RegionPartition>();
 
-    private List<Region> GetAllRegionsIn3x3CellArea(int cellX, int cellZ)
-    {
-        var regions = new List<Region>(9);
-        for (int dx = -1; dx <= 1; dx++)
-        {
-            for (int dz = -1; dz <= 1; dz++)
-            {
-                int gx = Units.CellToGrid(cellX + dx);
-                int gz = Units.CellToGrid(cellZ + dz);
-                var regionCell = SampleCell(gx, gz);
-                regions.Add(GetOrCreateRegion(gx, gz, regionCell));
-            }
-        }
-        return regions;
-    }
+		private Area? biomeLayerArea;
 
-    public Region.RegionPoint GetOrCreateRegionPoint(int gridX, int gridZ)
-        => GetOrCreateRegion(gridX, gridZ).AtOrThrow(gridX, gridZ);
+		private static int _regionCreateCount;
 
-    internal int PeekDataLength(Region.RegionPoint p) => GetOrCreateRegion(p.X, p.Z).DataLength;
+		private static int _regionGetOrCreateCalls;
 
-    public Region GetOrCreateRegion(int gridX, int gridZ)
-    {
-        if (Environment.GetEnvironmentVariable("TFC_DEBUG_RIVER") != null)
-            Interlocked.Increment(ref _regionGetOrCreateCalls);
-        return GetOrCreateRegion(gridX, gridZ, SampleCell(gridX, gridZ));
-    }
+		public Seed Seed => seed;
 
-    private Region GetOrCreateRegion(int gridX, int gridZ, Cellular2D.Cell cell)
-    {
-        int cellX = BitConverter.SingleToInt32Bits((float)cell.x);
-        int cellZ = BitConverter.SingleToInt32Bits((float)cell.y);
+		public Area BiomeLayerArea => biomeLayerArea ?? (biomeLayerArea = CreateBiomeLayer());
 
-        var entry = cellCache.GetIfPresent(cellX, cellZ);
-        if (entry == null)
-        {
-            if (Environment.GetEnvironmentVariable("TFC_DEBUG_RIVER") != null)
-                Interlocked.Increment(ref _regionCreateCount);
-            entry = CreateRegion(cell);
-            cellCache.Set(cellX, cellZ, entry);
-        }
-        return entry;
-    }
+		/// <summary>biome 层链的 worldSeed（TFG：构造时从主随机流取，已新开一条流建链；TFC 分支为 0）</summary>
+		public long BiomeLayerWorldSeed { get; private set; }
 
-    private static int _regionCreateCount;
-    private static int _regionGetOrCreateCalls;
+		/// <summary>
+		/// 创建 biome 层链（仅 TFC 分支惰性调用；TFG 在构造末尾已建好）。
+		/// <para>TFC 分支的 seed 取法尚未按 Java 顺序对齐（Java 同样是
+		/// <c>createRegionBiomeLayer(generator, random.nextLong())</c>，即取一个 long 新开一条流）。
+		/// 改这个会改变 TFC 基线 md5，留待 P1 拍板后一起改。</para>
+		/// </summary>
+		private Area CreateBiomeLayer()
+			=> ((Worldgen == Worldgen.Tfg) ? TfgLayers.CreateRegionBiomeLayer(this, seed) : TFCLayers.CreateRegionBiomeLayer(this, seed))();
 
-    private Region CreateRegion(Cellular2D.Cell regionCell)
-    {
-        if (Environment.GetEnvironmentVariable("TFC_DEBUG_RIVER") != null)
-        {
-            int cx = BitConverter.SingleToInt32Bits((float)regionCell.x);
-            int cz = BitConverter.SingleToInt32Bits((float)regionCell.y);
-            Console.Error.WriteLine($"[REGION-DBG] Creating region cell=({cx},{cz})");
-        }
-        return new Context(this, regionCell, seed).RunTasks().Region;
-    }
+		private static double Triangle(double frequency, double value)
+		{
+			return Math.Abs(4.0 * frequency * value + 1.0 - (double)(4f * (float)Mth.Floor(frequency * value + 0.75))) - 1.0;
+		}
 
-    public Cellular2D.Cell SampleCell(int gridX, int gridZ)
-        => CellNoise.GetCell(gridX, gridZ);
+		private static Noise2D BaseNoise(bool axisIsX, float scale, float constant)
+		{
+			float frequency = 128f / (2f * scale);
+			if (scale != 0f)
+			{
+				if (!axisIsX)
+				{
+					return Noise2D.Fn((double x, double z) => Triangle(frequency, z));
+				}
+				return Noise2D.Fn((double x, double z) => Triangle(frequency, x));
+			}
+			return Noise2D.Fn((double x, double z) => constant);
+		}
 
-    public sealed class Context
-    {
-        public readonly Cellular2D.Cell RegionCell;
-        public readonly RandomSource Random;
-        public readonly Region Region;
+		public RegionGenerator(Settings settings, Seed seed, Worldgen worldgen = Worldgen.Tfc)
+		{
+			// TFG fork 的 rock_layer_settings 是 11 层（与 TFC 4.x 的 12 层不同），否则 rock id 解出的岩石全错位
+			Settings = (worldgen == Worldgen.Tfg) ? settings with { RockLayerSettings = TfcViewer.World.Defaults.TfgRockLayerSettings() } : settings;
+			this.seed = seed;
+			// region 半径：TFG fork(3.2.x)=CELL+4=100（201x201），TFC 4.x=CELL+5=101（203x203）
+			Units.RegionRadiusInGrid = (worldgen == Worldgen.Tfg) ? Units.CELL_WIDTH_IN_GRID + 4 : Units.CELL_WIDTH_IN_GRID + 5;
+			Worldgen = worldgen;
+			tasks = ((worldgen == Worldgen.Tfg) ? TFG_TASKS : TASKS);
+			regionSeed = seed.SeedValue;
+			if (worldgen == Worldgen.Tfg)
+			{
+				// fork 3.2.28 RegionGenerator.<init>：this.seed = nextLong → CellNoise(nextLong) → continent(nextLong) → temp(nextInt) → rain(nextInt)
+				regionSeed = seed.Next();
+				CellNoise = BiomeNoise.ContinentCellNoise(1f, seed.Next());
+				float minTfg = settings.Continentalness * 10f - 2.5f;
+				ContinentNoise = CellNoise.Then((Cellular2D.Cell c) => 1.0 - c.f1 / (0.3700000047683716 + c.f2)).LazyProduct(new OpenSimplex2D(seed.Next()).Spread(0.23999999463558197).Scaled(minTfg, 8.699999809265137).Octaves(4));
+				TemperatureNoise = BaseNoise(axisIsX: false, settings.TemperatureScale, settings.TemperatureConstant).Scaled(-20.0, 30.0).Add(new OpenSimplex2D(seed.NextInt()).Octaves(2).Spread(0.15000000596046448).Scaled(-3.0, 3.0));
+				RainfallNoise = BaseNoise(axisIsX: true, settings.RainfallScale, settings.RainfallConstant).Scaled(0.0, 500.0).Add(new OpenSimplex2D(seed.NextInt()).Octaves(2).Spread(0.15000000596046448).Scaled(-80.0, 40.0));
+				OceanicInfluenceNoise = new OpenSimplex2D(seed.SeedValue).Spread(0.019999999552965164);
+				RainfallVarianceNoise = Noise2D.Fn((double x, double z) => 0.0);
+				HotSpotAgeNoise = TFGBiomeNoise.HotSpotAge(seed.SeedValue).Spread(128.0);
+				HotSpotIntensityNoise = TFGBiomeNoise.HotSpotIntensity(seed.SeedValue).Spread(128.0);
+				TfgPlateRegionNoise = TFGBiomeNoise.PlateRegions(seed.SeedValue).Spread(128.0);
+				PlateRegionNoise = BiomeNoise.PlateRegions(seed.SeedValue).Spread(128.0);
+				Area.Factory bioFac = TFCLayers.CreateUniformLayer(seed, 2);
+				Area.Factory rockFac = TFCLayers.CreateUniformLayer(seed, 3);
+				BiomeArea = bioFac();
+				RockArea = rockFac();
+				// Java TFCChunkGenerator.initRandomState 的后续顺序（流位置必须对齐！）：
+				//   RegionChunkDataGenerator.create(random.nextLong(), ...)                     ← 吃掉 1 个 long
+				//   TFGLayers.createRegionBiomeLayer(regionGenerator, random.nextLong())        ← 再取 1 个 long 作 worldSeed
+				// 后者内部用 Seed.of(worldSeed) **新开一条流**再 next() 十次。
+				// 之前直接用原流的后续 long 当层 seed，导致十层 seed 全错。
+				seed.Next();
+				BiomeLayerWorldSeed = seed.Next();
+				biomeLayerArea = TfgLayers.CreateRegionBiomeLayer(this, Seed.Of(BiomeLayerWorldSeed))();
+				return;
+			}
+			CellNoise = ContinentCellNoise(1f);
+			float num2 = settings.Continentalness * 10f - 2.5f;
+			ContinentNoise = CellNoise.Then((Cellular2D.Cell c) => 1.0 - c.f1 / (0.3700000047683716 + c.f2)).LazyProduct(new OpenSimplex2D(seed.Next()).Spread(0.23999999463558197).Scaled(num2, 8.699999809265137).Octaves(4));
+			TemperatureNoise = BaseNoise(axisIsX: false, settings.TemperatureScale, settings.TemperatureConstant).Scaled(-20.0, 30.0).Add(new OpenSimplex2D(seed.Next()).Octaves(2).Spread(0.15000000596046448).Scaled(-3.0, 3.0));
+			OceanicInfluenceNoise = new OpenSimplex2D(seed.Next()).Spread(0.019999999552965164);
+			RainfallNoise = BaseNoise(axisIsX: true, settings.RainfallScale, settings.RainfallConstant).Scaled(0.0, 500.0).Add(new OpenSimplex2D(seed.Next()).Octaves(2).Spread(0.15000000596046448).Scaled(-80.0, 40.0));
+			RainfallVarianceNoise = new OpenSimplex2D(seed.Next()).Octaves(2).Spread(0.10000000149011612).Scaled(0.0, 20.0);
+			if (worldgen == Worldgen.Tfg)
+			{
+				HotSpotAgeNoise = TFGBiomeNoise.HotSpotAge(seed.SeedValue).Spread(128.0);
+				HotSpotIntensityNoise = TFGBiomeNoise.HotSpotIntensity(seed.SeedValue).Spread(128.0);
+				TfgPlateRegionNoise = TFGBiomeNoise.PlateRegions(seed.SeedValue).Spread(128.0);
+				PlateRegionNoise = BiomeNoise.PlateRegions(seed.SeedValue).Spread(128.0);
+			}
+			else
+			{
+				HotSpotAgeNoise = BiomeNoise.HotSpotAge(seed.SeedValue).Spread(128.0);
+				HotSpotIntensityNoise = BiomeNoise.HotSpotIntensity(seed.SeedValue).Spread(128.0);
+				PlateRegionNoise = BiomeNoise.PlateRegions(seed.SeedValue).Spread(128.0);
+			}
+			Area.Factory factory3 = TFCLayers.CreateUniformLayer(seed, 2);
+			Area.Factory factory4 = TFCLayers.CreateUniformLayer(seed, 3);
+			BiomeArea = factory3();
+			RockArea = factory4();
+			seed.Next();
+			seed.Next();
+			seed.Next();
+			seed.Next();
+			seed.Next();
+		}
 
-        private readonly RegionGenerator generator;
+		public Cellular2D ContinentCellNoise(float scaleFactor)
+		{
+			return BiomeNoise.ContinentCellNoise(scaleFactor, seed.SeedValue);
+		}
 
-        public Context(RegionGenerator generator, Cellular2D.Cell regionCell, Seed seed)
-        {
-            this.generator = generator;
-            this.RegionCell = regionCell;
-            this.Region = new Region(regionCell);
+		public double GetDivergence(Region.RegionPoint point)
+		{
+			Cellular2D.Cell cell = CellNoise.GetCell(point.X, point.Z);
+			double x = cell.x;
+			double y = cell.y;
+			double nx = cell.nx;
+			double ny = cell.ny;
+			Cellular2D.Cell cell2 = CellNoise.GetCell(nx, ny);
+			double vX = GetVX(cell.noise);
+			double vY = GetVY(cell.noise);
+			double vX2 = GetVX(cell2.noise);
+			double vY2 = GetVY(cell2.noise);
+			double divergence = GetDivergence(x, nx, vX, vX2);
+			double divergence2 = GetDivergence(y, ny, vY, vY2);
+			return divergence + divergence2;
+		}
 
-            long regionSeed = seed.SeedValue ^ (BitConverter.SingleToInt32Bits((float)regionCell.noise) * 7189234123L);
-            this.Random = new XoroshiroRandomSource(regionSeed);
-        }
+		public static double GetDivergence(double x0, double x1, double v0, double v1)
+		{
+			double num = v1 - v0;
+			if (!(x0 < x1))
+			{
+				return 0.0 - num;
+			}
+			return num;
+		}
 
-        public Context RunTasks()
-        {
-            foreach (var task in TASKS)
-            {
-                task.Apply(this);
-                if (Environment.GetEnvironmentVariable("TFC_TASK_LOG") != null || File.Exists("/tmp/cs_task_marker"))
-                {
-                    var probe = RandomSourceDump.TryClone(Random);
-                    File.AppendAllText("/tmp/cs_tasks.log", $"[TASK] {task.GetType().Name} -> probeNL={probe!.NextLong()}\n");
-                }
-            }
-            return this;
-        }
+		public double GetVX(double noise)
+		{
+			return Helpers.HashDouble(noise, 95274);
+		}
 
-        public RegionGenerator Generator => generator;
+		public double GetVY(double noise)
+		{
+			return Helpers.HashDouble(noise, 894824);
+		}
 
-        public Settings Settings => generator.Settings;
-    }
-}
+		public float ContinentFactor(Region.RegionPoint point)
+		{
+			if (Settings.FiniteContinents)
+			{
+				int rainfallScale = Settings.RainfallScale;
+				int temperatureScale = Settings.TemperatureScale;
+				return Math.Min((rainfallScale == 0) ? 1f : Mth.ClampedMap(Math.Abs(Units.GridToBlock(point.X)), rainfallScale, 1.2f * (float)rainfallScale, 1f, 0f), (temperatureScale == 0) ? 1f : Mth.ClampedMap(Math.Abs((float)Units.GridToBlock(point.Z) - 0.5f * (float)temperatureScale), temperatureScale, 1.2f * (float)temperatureScale, 1f, 0f));
+			}
+			return 1f;
+		}
 
-/// <summary>RegionTask 接口</summary>
+		public RockSettings GetSurfaceRock(Region.RegionPoint point)
+		{
+			return Settings.RockLayerSettings.SampleAtLayer(point.Rock, 0);
+		}
+
+		public RegionPartition.Point GetOrCreatePartitionPoint(int gridX, int gridZ)
+		{
+			return GetOrCreatePartition(gridX, gridZ).Get(gridX, gridZ);
+		}
+
+		private RegionPartition GetOrCreatePartition(int gridX, int gridZ)
+		{
+			int num = Units.GridToCell(gridX);
+			int num2 = Units.GridToCell(gridZ);
+			RegionPartition regionPartition = partitionCache.GetIfPresent(num, num2);
+			if (regionPartition == null)
+			{
+				regionPartition = CreatePartition(num, num2);
+				partitionCache.Set(num, num2, regionPartition);
+			}
+			return regionPartition;
+		}
+
+		private RegionPartition CreatePartition(int cellX, int cellZ)
+		{
+			List<Region> allRegionsIn3x3CellArea = GetAllRegionsIn3x3CellArea(cellX, cellZ);
+			RegionPartition regionPartition = new RegionPartition(cellX, cellZ);
+			foreach (Region item in allRegionsIn3x3CellArea)
+			{
+				foreach (RiverEdge river in item.Rivers)
+				{
+					for (int i = river.MinPartX; i <= river.MaxPartX; i++)
+					{
+						for (int j = river.MinPartZ; j <= river.MaxPartZ; j++)
+						{
+							if (regionPartition.IsIn(i, j))
+							{
+								regionPartition.GetFromPart(i, j).Rivers.Add(river);
+							}
+						}
+					}
+				}
+			}
+			return regionPartition;
+		}
+
+		private List<Region> GetAllRegionsIn3x3CellArea(int cellX, int cellZ)
+		{
+			List<Region> list = new List<Region>(9);
+			for (int i = -1; i <= 1; i++)
+			{
+				for (int j = -1; j <= 1; j++)
+				{
+					int gridX = Units.CellToGrid(cellX + i);
+					int gridZ = Units.CellToGrid(cellZ + j);
+					Cellular2D.Cell cell = SampleCell(gridX, gridZ);
+					list.Add(GetOrCreateRegion(gridX, gridZ, cell));
+				}
+			}
+			return list;
+		}
+
+		public Region.RegionPoint GetOrCreateRegionPoint(int gridX, int gridZ)
+		{
+			return GetOrCreateRegion(gridX, gridZ).AtOrThrow(gridX, gridZ);
+		}
+
+		internal int PeekDataLength(Region.RegionPoint p)
+		{
+			return GetOrCreateRegion(p.X, p.Z).DataLength;
+		}
+
+		public Region GetOrCreateRegion(int gridX, int gridZ)
+		{
+			if (Environment.GetEnvironmentVariable("TFC_DEBUG_RIVER") != null)
+			{
+				Interlocked.Increment(ref _regionGetOrCreateCalls);
+			}
+			return GetOrCreateRegion(gridX, gridZ, SampleCell(gridX, gridZ));
+		}
+
+		private Region GetOrCreateRegion(int gridX, int gridZ, Cellular2D.Cell cell)
+		{
+			int x = BitConverter.SingleToInt32Bits((float)cell.x);
+			int z = BitConverter.SingleToInt32Bits((float)cell.y);
+			Region region = cellCache.GetIfPresent(x, z);
+			if (region == null)
+			{
+				if (Environment.GetEnvironmentVariable("TFC_DEBUG_RIVER") != null)
+				{
+					Interlocked.Increment(ref _regionCreateCount);
+				}
+				region = CreateRegion(cell);
+				cellCache.Set(x, z, region);
+			}
+			return region;
+		}
+
+		private Region CreateRegion(Cellular2D.Cell regionCell)
+		{
+			if (Environment.GetEnvironmentVariable("TFC_DEBUG_RIVER") != null)
+			{
+				int value = BitConverter.SingleToInt32Bits((float)regionCell.x);
+				int value2 = BitConverter.SingleToInt32Bits((float)regionCell.y);
+				Console.Error.WriteLine($"[REGION-DBG] Creating region cell=({value},{value2})");
+			}
+			return new Context(this, regionCell, seed).RunTasks().Region;
+		}
+
+		public Cellular2D.Cell SampleCell(int gridX, int gridZ)
+		{
+			return CellNoise.GetCell(gridX, gridZ);
+		}
+	}
+
 public interface RegionTask
 {
     void Apply(RegionGenerator.Context context);
